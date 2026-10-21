@@ -2383,6 +2383,12 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
                         "&c账户已被冻结"));
                 return true;
             }
+            // ★ 第30批：被拉黑玩家禁止使用兑换码（Java 侧 BlacklistManager 拦截）
+            if ("fail:blacklisted".equals(res)) {
+                p.sendMessage(colorize(
+                        "&c你已被拉黑，禁止使用兑换码"));
+                return true;
+            }
             return false;
         } catch (Exception e) {
             log("[债券] 反射调用失败: "
