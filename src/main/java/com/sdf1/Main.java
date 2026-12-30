@@ -2368,51 +2368,78 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
                     final String[] finalResult = webResult;
                     Bukkit.getScheduler().runTask(this, () -> {
                         Player target = Bukkit.getPlayerExact(playerName);
-                        if (target == null || !target.isOnline()) return;
+                        boolean online = target != null && target.isOnline();
+                        // ★ 根因修复：到账落库不再依赖玩家在线。
+                        //   旧代码 `if (target == null || !target.isOnline()) return;` 会把
+                        //   玩家切图/重连/瞬断期间回传成功的 CDK 结果整条吞掉（不回写 bond.db、
+                        //   不记流水、不告警）——这就是"回传 success 了但不到账"。
+                        //   现在无论是否在线都先落库，在线才发恭喜/失败消息。
                         if (finalResult != null && "success".equals(finalResult[0])) {
                             int amt = Integer.parseInt(finalResult[1]);
-                            // ★ 实际加债券（本地bond.db）
-                            Connection bdb = getBondDb();
-                            if (bdb != null && amt > 0) {
-                                try {
-                                    int bef = 0;
-                                    PreparedStatement q = bdb.prepareStatement("SELECT amount FROM bonds WHERE player_name=?");
-                                    q.setString(1, playerName);
-                                    ResultSet r = q.executeQuery();
-                                    if (r.next()) bef = r.getInt("amount");
-                                    r.close(); q.close();
+                            // ★ 实际加债券（本地bond.db）——玩家在线与否都执行
+                            boolean credited = false;
+                            if (amt > 0) {
+                                Connection bdb = getBondDb();
+                                if (bdb == null) {
+                                    log("[债券] 到账失败: 本地bond.db未连接 player=" + playerName
+                                            + " code=" + cdkCode + " 金额=" + amt + "（玩家在线=" + online + "）");
+                                } else {
+                                    try {
+                                        int bef = 0;
+                                        PreparedStatement q = bdb.prepareStatement("SELECT amount FROM bonds WHERE player_name=?");
+                                        q.setString(1, playerName);
+                                        ResultSet r = q.executeQuery();
+                                        if (r.next()) bef = r.getInt("amount");
+                                        r.close(); q.close();
 
-                                    PreparedStatement ps = bdb.prepareStatement(
-                                            "INSERT INTO bonds(player_name,amount) VALUES(?,?) "
-                                            + "ON CONFLICT(player_name) DO UPDATE SET amount=amount+?");
-                                    ps.setString(1, playerName);
-                                    ps.setInt(2, amt);
-                                    ps.setInt(3, amt);
-                                    ps.executeUpdate();
-                                    ps.close();
+                                        PreparedStatement ps = bdb.prepareStatement(
+                                                "INSERT INTO bonds(player_name,amount) VALUES(?,?) "
+                                                + "ON CONFLICT(player_name) DO UPDATE SET amount=amount+?");
+                                        ps.setString(1, playerName);
+                                        ps.setInt(2, amt);
+                                        ps.setInt(3, amt);
+                                        ps.executeUpdate();
+                                        ps.close();
 
-                                    int aft = bef + amt;
-                                    logBondTx(playerName, "cdk_redeem_remote", amt, "", "Web系统", "CDK兑换: " + cdkCode, bef, aft);
-                                    log("[债券] " + playerName + " 远程兑换 " + amt + " 债券 (" + bef + "->" + aft + ")");
-                                } catch (SQLException ex) {
-                                    log("[债券] 写入失败: " + ex.getMessage());
+                                        int aft = bef + amt;
+                                        logBondTx(playerName, "cdk_redeem_remote", amt, "", "Web系统", "CDK兑换: " + cdkCode, bef, aft);
+                                        credited = true;
+                                        log("[债券] " + playerName + " 远程兑换 " + amt + " 债券 (" + bef + "->" + aft + ")"
+                                                + (online ? "" : "（到账时玩家已下线，落库成功，上线后可见）"));
+                                    } catch (SQLException ex) {
+                                        log("[债券] 写入失败: " + ex.getMessage());
+                                    }
                                 }
                             }
-                            target.sendMessage(colorize("&6&l[债券] &e&l恭喜！获得 &c&l" + amt + " &e&l债券！"));
-                        } else if (finalResult != null && "already_used".equals(finalResult[0])) {
-                            target.sendMessage(colorize("&c此兑换码已被使用"));
-                        } else if (finalResult != null && "blacklisted".equals(finalResult[0])) {
-                            // ★ 第32批：远程链路识别到玩家已被拉黑
-                            target.sendMessage(colorize("&c你已被拉黑，禁止使用兑换码"));
-                        } else if (finalResult == null) {
-                            // ★ 超时 ≠ 不存在：远端可能只是锁库/网络抖动，别谎报未匹配
-                            log("[债券] 远程验证超时 code=" + cdkCode + " player=" + playerName);
-                            target.sendMessage(colorize("&c[债券] 远程验证超时，请稍后再试一次"));
-                        } else if ("not_found".equals(finalResult[0])) {
-                            target.sendMessage(colorize("&c[债券] CDK不存在: " + cdkCode));
+                            if (online) {
+                                if (credited) {
+                                    target.sendMessage(colorize("&6&l[债券] &e&l恭喜！获得 &c&l" + amt + " &e&l债券！"));
+                                } else {
+                                    target.sendMessage(colorize("&c[债券] CDK兑换结果已记录，但本次写入债券失败，请稍后再试"));
+                                }
+                            }
                         } else {
-                            log("[债券] 远程验证异常 code=" + cdkCode + " status=" + finalResult[0]);
-                            target.sendMessage(colorize("&c[债券] CDK验证失败(" + finalResult[0] + ")，请稍后再试"));
+                            // ★ 非success结果：仅玩家在线才发消息（不在线无收件人，且这些本就不产生到账）
+                            if (online) {
+                                if (finalResult != null && "already_used".equals(finalResult[0])) {
+                                    target.sendMessage(colorize("&c此兑换码已被使用"));
+                                } else if (finalResult != null && "blacklisted".equals(finalResult[0])) {
+                                    // ★ 第32批：远程链路识别到玩家已被拉黑
+                                    target.sendMessage(colorize("&c你已被拉黑，禁止使用兑换码"));
+                                } else if (finalResult == null) {
+                                    // ★ 超时 ≠ 不存在：远端可能只是锁库/网络抖动，别谎报未匹配
+                                    log("[债券] 远程验证超时 code=" + cdkCode + " player=" + playerName);
+                                    target.sendMessage(colorize("&c[债券] 远程验证超时，请稍后再试一次"));
+                                } else if ("not_found".equals(finalResult[0])) {
+                                    target.sendMessage(colorize("&c[债券] CDK不存在: " + cdkCode));
+                                } else {
+                                    log("[债券] 远程验证异常 code=" + cdkCode + " status=" + finalResult[0]);
+                                    target.sendMessage(colorize("&c[债券] CDK验证失败(" + finalResult[0] + ")，请稍后再试"));
+                                }
+                            } else {
+                                log("[债券] 玩家已下线，跳过非success结果提示 code=" + cdkCode
+                                        + " status=" + (finalResult != null ? finalResult[0] : "null"));
+                            }
                         }
                     });
                 }).start();

@@ -7,6 +7,16 @@
     <groupId>com.sdf1</groupId>
     <artifactId>Sdf1Master</artifactId>
     <version>1.0</version>
+    <name>sdf1</name>
+    <description>sdf1 兑换码/债券联动插件</description>
+
+    <licenses>
+        <license>
+            <name>GNU General Public License, version 3.0</name>
+            <url>https://www.gnu.org/licenses/gpl-3.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
