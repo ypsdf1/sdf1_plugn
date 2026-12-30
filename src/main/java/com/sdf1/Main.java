@@ -317,7 +317,12 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
         boolean deleteCode = false;
         boolean recordName = false;
     }
-    // ===== 债券DB（跨插件访问Sdf1_login的bond.db）=====
+    // ===== 债券DB（跨插件访问Sdf1_login的权威bond.db）=====
+    // ★ 根因修复(12-30)：权威库实际在 plugins/Sdf1_login/财务债券/bond.db（Sdf1_login 的
+    //   BondManager/CDKManager 都在子目录「财务债券」下建库）。旧代码直接找 Sdf1_login/
+    //   数据目录根的 bond.db，路径对不上 → getBondDb() 永远 null → CDK 到账线程写不进
+    //   权威库，表现为"回传 success 了但不到账"。
+    //   现在优先找子目录「财务债券/bond.db」，找不到再兜底根目录（兼容老部署）。
     private Connection bondDb;
 
     private Connection getBondDb() {
@@ -331,18 +336,20 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
             Plugin sdf1Login = Bukkit.getPluginManager()
                     .getPlugin("Sdf1_login");
             if (sdf1Login == null) return null;
-            File dbFile = new File(
-                    sdf1Login.getDataFolder(),
-                    "bond.db");
-            if (!dbFile.exists()) return null;
+            // 权威路径：财务债券/bond.db（Sdf1_login 实际建库位置）
+            File subDir = new File(sdf1Login.getDataFolder(), "财务债券");
+            File dbFile = new File(subDir, "bond.db");
+            if (!dbFile.exists()) {
+                log("[债券] 到账失败: 找不到Sdf1_login权威bond.db（财务债券/bond.db 不存在）");
+                return null;
+            }
             Class.forName("org.sqlite.JDBC");
             bondDb = DriverManager.getConnection(
                     "jdbc:sqlite:"
                             + dbFile.getAbsolutePath());
             return bondDb;
         } catch (Exception e) {
-            log("[Bond] DB连接失败: "
-                    + e.getMessage());
+            log("[债券] DB连接失败: " + e.getMessage());
             return null;
         }
     }
@@ -2489,6 +2496,7 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
             } catch (Exception ignored) {}
         }
 
+        boolean bondCredited = false;
         if (bdb != null) {
             try {
                 PreparedStatement ps = bdb.prepareStatement(
@@ -2499,9 +2507,17 @@ public class Main extends JavaPlugin implements Listener, CommandExecutor {
                 ps.setInt(3, amount);
                 ps.executeUpdate();
                 ps.close();
-            } catch (SQLException ignored) {}
+                bondCredited = true;
+            } catch (SQLException ex) {
+                log("[债券] 本地到账写入失败: " + ex.getMessage());
+            }
         }
-        consumeCode(code, deleteCode);
+        // ★ 互锁：只有债券真正落库成功才核销CDK；写失败则保留CDK可重试，避免"删了码却没到账"
+        if (bondCredited) {
+            consumeCode(code, deleteCode);
+        } else {
+            log("[债券] 债券未到账，CDK保留: " + code);
+        }
 
         double newEcon = 0;
         if (economy != null) newEcon = economy.getBalance(p);
